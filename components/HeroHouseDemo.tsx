@@ -5,22 +5,23 @@ import { OrbitControls, ContactShadows } from "@react-three/drei";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { debrisField, finalizeDamage, lidarPoints, roofMesh, House } from "@/data/neighborhoodPacks";
+import { getHouseTextures } from "@/lib/houseTextures";
 
 const BASE = { id: "hero-house", sqft: 1850, stories: 1, wallH: 3.1, roofRise: 2.5 };
-const PIER_H = 0.75;
+const PIER_H = 0.8;
 
 const HERO: House = {
   ...BASE,
   label: "5318 Jourdan Ave, New Orleans, LA 70117",
   x: 0,
   z: 0,
-  w: 9.5,
-  d: 11.5,
+  w: 9.6,
+  d: 11.6,
   rot: 0,
   roofType: "gable",
   material: "wood",
   yearBuilt: 1962,
-  elevationM: 0.75,
+  elevationM: 0.8,
   valueUsd: 340000,
   damage: finalizeDamage(BASE, { roofLoss: 0.54, wallLoss: 0.31, floodDepthM: 1.45, burn: 0 }),
 };
@@ -36,16 +37,16 @@ export function heroStats(t: number) {
   };
 }
 
-function StormParticles({ t }: { t: number }) {
+function HurricaneRain({ t }: { t: number }) {
   const ref = useRef<THREE.Points>(null);
-  const intensity = Math.sin(Math.min(1, Math.max(0, t)) * Math.PI); // peaks mid-storm as slider moves
+  const intensity = Math.sin(Math.min(1, Math.max(0, t)) * Math.PI);
   const geo = useMemo(() => {
-    const count = 450;
+    const count = 650;
     const pos = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      pos[i * 3] = (Math.random() - 0.5) * 28;
-      pos[i * 3 + 1] = Math.random() * 14;
-      pos[i * 3 + 2] = (Math.random() - 0.5) * 28;
+      pos[i * 3] = (Math.random() - 0.5) * 30;
+      pos[i * 3 + 1] = Math.random() * 15;
+      pos[i * 3 + 2] = (Math.random() - 0.5) * 30;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
@@ -53,42 +54,51 @@ function StormParticles({ t }: { t: number }) {
   }, []);
 
   useFrame((_, delta) => {
-    if (!ref.current || intensity < 0.05) return;
+    if (!ref.current || intensity < 0.04) return;
     const attr = ref.current.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < attr.count; i++) {
-      let x = attr.getX(i) + delta * (14 + t * 12);
-      let y = attr.getY(i) - delta * (18 + t * 10);
-      if (y < 0) y = 14;
-      if (x > 14) x = -14;
+      let x = attr.getX(i) + delta * (16 + t * 14);
+      let y = attr.getY(i) - delta * (20 + t * 10);
+      if (y < 0) y = 15;
+      if (x > 15) x = -15;
       attr.setXY(i, x, y);
     }
     attr.needsUpdate = true;
   });
 
-  if (intensity < 0.05) return null;
+  if (intensity < 0.04) return null;
   return (
     <points ref={ref} geometry={geo}>
-      <pointsMaterial color="#bae6fd" size={0.14} transparent opacity={intensity * 0.75} depthWrite={false} />
+      <pointsMaterial color="#cbd5e1" size={0.14} transparent opacity={intensity * 0.78} depthWrite={false} />
     </points>
   );
 }
 
 function Roof({ t }: { t: number }) {
+  const tex = useMemo(() => getHouseTextures(), []);
   const geo = useMemo(() => {
-    // Overhang eaves (+0.7m width, +0.8m depth) for authentic shotgun/bungalow roofline
-    const m = roofMesh(HERO.w + 0.7, HERO.d + 0.8, HERO.roofRise, "gable", t, 0.5);
+    const m = roofMesh(HERO.w + 0.75, HERO.d + 0.85, HERO.roofRise, "gable", t, 0.5);
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
     g.setIndex(new THREE.BufferAttribute(m.indices, 1));
+    // Generate planar UVs so shingle texture maps cleanly across roof slopes
+    const uv = new Float32Array((m.positions.length / 3) * 2);
+    for (let i = 0; i < m.positions.length; i += 3) {
+      uv[(i / 3) * 2] = (m.positions[i] + HERO.w / 2) * 0.35;
+      uv[(i / 3) * 2 + 1] = (m.positions[i + 2] + HERO.d / 2) * 0.35;
+    }
+    g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
     g.computeVertexNormals();
     return g;
   }, [t]);
 
   return (
-    <mesh geometry={geo} position={[0, HERO.wallH, 0]} castShadow>
+    <mesh geometry={geo} position={[0, HERO.wallH, 0]} castShadow receiveShadow>
       <meshStandardMaterial
-        color={t > 0.4 ? "#4b423f" : "#5c382e"}
-        flatShading
+        map={tex.shingleMap}
+        bumpMap={tex.shingleBump}
+        bumpScale={0.08}
+        color={t > 0.45 ? "#9ca3af" : "#ffffff"}
         side={THREE.DoubleSide}
         roughness={0.85}
       />
@@ -132,119 +142,161 @@ function LidarCloud({ t }: { t: number }) {
   );
 }
 
-function NewOrleansHouse({ t }: { t: number }) {
-  // Subtle structural foundation shift & tilt when storm surge peaks (t > 0.35)
+function DetailedNewOrleansHouse({ t }: { t: number }) {
+  const tex = useMemo(() => getHouseTextures(), []);
   const shiftFactor = Math.max(0, (t - 0.35) / 0.65);
   const lateralShiftX = shiftFactor * 0.42;
   const tiltZ = shiftFactor * -0.055;
   const frontZ = -HERO.d / 2;
-  const porchDepth = 2.1;
+  const porchDepth = 2.2;
   const bodyDepth = HERO.d - porchDepth;
 
   const pierPositions: [number, number][] = [
-    [-4.1, -5.1], [0, -5.1], [4.1, -5.1],
-    [-4.1, -1.8], [4.1, -1.8],
-    [-4.1, 1.8], [4.1, 1.8],
-    [-4.1, 5.1], [0, 5.1], [4.1, 5.1],
+    [-4.2, -5.2], [0, -5.2], [4.2, -5.2],
+    [-4.2, -1.8], [4.2, -1.8],
+    [-4.2, 1.8], [4.2, 1.8],
+    [-4.2, 5.2], [0, 5.2], [4.2, 5.2],
   ];
 
   const windowCoords: [number, number, number][] = [
-    [-2.7, 1.75, frontZ + porchDepth - 0.03],
-    [2.7, 1.75, frontZ + porchDepth - 0.03],
+    [-2.75, 1.75, frontZ + porchDepth - 0.03],
+    [2.75, 1.75, frontZ + porchDepth - 0.03],
   ];
-
-  const sideWindowZ = [-1.5, 2.3];
 
   return (
     <group>
-      {/* Brick foundation piers (stay anchored in ground) */}
+      {/* Textured brick foundation piers */}
       {pierPositions.map(([px, pz], idx) => (
         <mesh key={idx} position={[px, PIER_H / 2, pz]} castShadow receiveShadow>
-          <boxGeometry args={[0.55, PIER_H, 0.55]} />
-          <meshStandardMaterial color="#7c3f32" roughness={0.95} />
+          <boxGeometry args={[0.6, PIER_H, 0.6]} />
+          <meshStandardMaterial map={tex.brickMap} bumpMap={tex.brickBump} bumpScale={0.06} roughness={0.92} />
         </mesh>
       ))}
 
-      {/* Raised house structure (shifts slightly off piers under surge load) */}
+      {/* Raised house structure */}
       <group position={[lateralShiftX, PIER_H - shiftFactor * 0.14, 0]} rotation={[0, shiftFactor * 0.03, tiltZ]}>
-        {/* Subfloor deck & front porch platform */}
+        {/* Timber subfloor & porch deck */}
         <mesh position={[0, 0.12, 0]} castShadow receiveShadow>
-          <boxGeometry args={[HERO.w + 0.3, 0.24, HERO.d + 0.3]} />
-          <meshStandardMaterial color={t > 0.5 ? "#57534e" : "#786c5e"} roughness={0.9} />
+          <boxGeometry args={[HERO.w + 0.35, 0.24, HERO.d + 0.35]} />
+          <meshStandardMaterial color="#5c4d3c" roughness={0.9} />
         </mesh>
 
-        {/* Main clapboard body (recessed behind front porch) */}
+        {/* Clapboard exterior walls with bump relief */}
         <mesh position={[0, HERO.wallH / 2 + 0.2, porchDepth / 2]} castShadow receiveShadow>
           <boxGeometry args={[HERO.w, HERO.wallH, bodyDepth]} />
-          <meshStandardMaterial color={t > 0.5 ? "#9c9182" : "#dfd5c0"} roughness={0.88} />
+          <meshStandardMaterial
+            map={tex.clapboardMap}
+            bumpMap={tex.clapboardBump}
+            bumpScale={0.05}
+            color={t > 0.5 ? "#b8afa2" : "#ffffff"}
+            roughness={0.85}
+          />
         </mesh>
 
-        {/* Horizontal trim & water-line stain */}
-        <mesh position={[0, 0.55, porchDepth / 2]}>
-          <boxGeometry args={[HERO.w + 0.08, 0.45, bodyDepth + 0.08]} />
-          <meshStandardMaterial color={t > 0.35 ? "#44403c" : "#cfc3ae"} roughness={0.95} />
-        </mesh>
+        {/* Corner trim boards & roofline fascia */}
+        {[-HERO.w / 2, HERO.w / 2].map((cx, i) => (
+          <mesh key={i} position={[cx, HERO.wallH / 2 + 0.2, porchDepth / 2]}>
+            <boxGeometry args={[0.18, HERO.wallH + 0.05, bodyDepth + 0.08]} />
+            <meshStandardMaterial color="#f5f0e6" roughness={0.75} />
+          </mesh>
+        ))}
 
-        {/* Front porch columns & railing */}
-        {[-4.3, -1.6, 1.6, 4.3].map((cx, i) => (
+        {/* Front porch columns & porch railing */}
+        {[-4.4, -1.65, 1.65, 4.4].map((cx, i) => (
           <mesh key={i} position={[cx, HERO.wallH / 2 + 0.15, frontZ + 0.2]} castShadow>
-            <cylinderGeometry args={[0.12, 0.15, HERO.wallH, 10]} />
-            <meshStandardMaterial color={t > 0.5 ? "#a8a29e" : "#f5f0e6"} roughness={0.7} />
+            <cylinderGeometry args={[0.11, 0.15, HERO.wallH, 12]} />
+            <meshStandardMaterial color="#f5f0e6" roughness={0.7} />
+          </mesh>
+        ))}
+        {/* Porch handrails (left & right of stairs) */}
+        {[-3.02, 3.02].map((rx, i) => (
+          <group key={i} position={[rx, 0.72, frontZ + 0.2]}>
+            <mesh>
+              <boxGeometry args={[2.65, 0.08, 0.1]} />
+              <meshStandardMaterial color="#f5f0e6" roughness={0.75} />
+            </mesh>
+            {[-1.0, -0.5, 0, 0.5, 1.0].map((bx, j) => (
+              <mesh key={j} position={[bx, -0.26, 0]}>
+                <boxGeometry args={[0.05, 0.5, 0.05]} />
+                <meshStandardMaterial color="#e7e5e4" />
+              </mesh>
+            ))}
+          </group>
+        ))}
+
+        {/* Wooden front steps */}
+        {[0, 1, 2, 3].map((step) => (
+          <mesh key={step} position={[0, -0.17 * step - 0.06, frontZ - 0.35 - step * 0.3]} castShadow receiveShadow>
+            <boxGeometry args={[2.5, 0.15, 0.34]} />
+            <meshStandardMaterial color="#6b5e50" roughness={0.92} />
           </mesh>
         ))}
 
-        {/* Porch wooden steps */}
-        {[0, 1, 2].map((step) => (
-          <mesh key={step} position={[0, -0.18 * step - 0.08, frontZ - 0.35 - step * 0.32]} castShadow receiveShadow>
-            <boxGeometry args={[2.4, 0.16, 0.36]} />
-            <meshStandardMaterial color="#6b5e50" roughness={0.95} />
-          </mesh>
-        ))}
-
-        {/* Recessed front windows with frames */}
+        {/* Multi-pane colonial windows with forest-green louvered shutters */}
         {windowCoords.map(([wx, wy, wz], i) => (
           <group key={i} position={[wx, wy, wz]}>
             <mesh>
-              <boxGeometry args={[1.45, 1.65, 0.1]} />
-              <meshStandardMaterial color="#f5f0e6" roughness={0.8} />
-            </mesh>
-            <mesh position={[0, 0, -0.03]}>
-              <boxGeometry args={[1.2, 1.4, 0.08]} />
+              <boxGeometry args={[1.35, 1.75, 0.08]} />
               <meshStandardMaterial
-                color={t > 0.45 ? "#1e293b" : "#38bdf8"}
-                emissive={t > 0.45 ? "#000000" : "#0284c7"}
-                emissiveIntensity={t > 0.45 ? 0 : 0.22}
-                roughness={0.2}
+                map={tex.windowMap}
+                color={t > 0.5 ? "#334155" : "#ffffff"}
+                emissive={t > 0.5 ? "#000000" : "#1d4ed8"}
+                emissiveIntensity={t > 0.5 ? 0 : 0.2}
+                roughness={0.18}
+                metalness={0.15}
               />
             </mesh>
+            {/* Left & right shutters */}
+            {[-0.86, 0.86].map((sx, sIdx) => (
+              <mesh key={sIdx} position={[sx, 0, -0.02]}>
+                <boxGeometry args={[0.34, 1.75, 0.06]} />
+                <meshStandardMaterial color="#1e3a2f" roughness={0.8} />
+              </mesh>
+            ))}
           </group>
         ))}
 
         {/* Side windows */}
-        {sideWindowZ.map((sz, i) => (
+        {[-1.4, 2.3].map((sz, i) => (
           <group key={`side-${i}`}>
             <mesh position={[-HERO.w / 2 - 0.03, 1.75, sz]}>
-              <boxGeometry args={[0.08, 1.4, 1.15]} />
-              <meshStandardMaterial color={t > 0.45 ? "#1e293b" : "#38bdf8"} roughness={0.25} />
+              <boxGeometry args={[0.08, 1.55, 1.2]} />
+              <meshStandardMaterial map={tex.windowMap} color={t > 0.5 ? "#334155" : "#ffffff"} roughness={0.2} />
             </mesh>
             <mesh position={[HERO.w / 2 + 0.03, 1.75, sz]}>
-              <boxGeometry args={[0.08, 1.4, 1.15]} />
-              <meshStandardMaterial color={t > 0.45 ? "#1e293b" : "#38bdf8"} roughness={0.25} />
+              <boxGeometry args={[0.08, 1.55, 1.2]} />
+              <meshStandardMaterial map={tex.windowMap} color={t > 0.5 ? "#334155" : "#ffffff"} roughness={0.2} />
             </mesh>
           </group>
         ))}
 
-        {/* Front wooden door */}
-        <mesh position={[0, 1.3, frontZ + porchDepth - 0.03]}>
-          <boxGeometry args={[1.15, 2.3, 0.12]} />
-          <meshStandardMaterial color="#4a2c1d" roughness={0.8} />
-        </mesh>
+        {/* Panelled mahogany front door + brass handle + transom window */}
+        <group position={[0, 1.35, frontZ + porchDepth - 0.03]}>
+          <mesh>
+            <boxGeometry args={[1.25, 2.55, 0.1]} />
+            <meshStandardMaterial color="#f5f0e6" roughness={0.75} />
+          </mesh>
+          <mesh position={[0, -0.15, -0.03]}>
+            <boxGeometry args={[1.05, 2.15, 0.1]} />
+            <meshStandardMaterial color="#4a2518" roughness={0.65} />
+          </mesh>
+          <mesh position={[0, 1.05, -0.03]}>
+            <boxGeometry args={[1.05, 0.26, 0.1]} />
+            <meshStandardMaterial map={tex.windowMap} roughness={0.2} />
+          </mesh>
+        </group>
 
-        {/* Brick chimney */}
-        <mesh position={[-2.9, HERO.wallH + HERO.roofRise * 0.65, 0.8]} castShadow>
-          <boxGeometry args={[0.85, 2.2, 0.85]} />
-          <meshStandardMaterial color="#7c3f32" roughness={0.95} />
-        </mesh>
+        {/* Full-height brick chimney with crown */}
+        <group position={[-3.0, HERO.wallH + HERO.roofRise * 0.55, 0.9]}>
+          <mesh castShadow>
+            <boxGeometry args={[0.9, 2.5, 0.9]} />
+            <meshStandardMaterial map={tex.brickMap} bumpMap={tex.brickBump} bumpScale={0.06} roughness={0.92} />
+          </mesh>
+          <mesh position={[0, 1.3, 0]}>
+            <boxGeometry args={[1.05, 0.16, 1.05]} />
+            <meshStandardMaterial color="#9ca3af" roughness={0.9} />
+          </mesh>
+        </group>
 
         <Roof t={t} />
       </group>
@@ -254,52 +306,44 @@ function NewOrleansHouse({ t }: { t: number }) {
 
 function Scene({ t }: { t: number }) {
   const debris = useMemo(() => debrisField(HERO, 1), []);
-  // Water rises sharply mid-storm and settles to residual flood depth
   const floodHeight = 0.04 + Math.sin(Math.min(1, t) * Math.PI * 0.72) * 1.65;
 
   return (
     <>
-      <hemisphereLight args={[t > 0.3 && t < 0.85 ? "#64748b" : "#bcd4ff", "#1a1f2b", 0.75]} />
-      <directionalLight position={[9, 14, 7]} intensity={t > 0.3 && t < 0.85 ? 1.0 : 1.65} castShadow shadow-mapSize={[1024, 1024]} />
+      <hemisphereLight args={[t > 0.3 && t < 0.85 ? "#64748b" : "#cbd5e1", "#1a1f2b", 0.85]} />
+      <directionalLight position={[9, 14, 7]} intensity={t > 0.3 && t < 0.85 ? 1.0 : 1.75} castShadow shadow-mapSize={[1024, 1024]} />
 
-      {/* Lawn + concrete sidewalk & driveway */}
+      {/* Lawn + concrete sidewalk + driveway */}
       <mesh rotation-x={-Math.PI / 2} receiveShadow>
         <circleGeometry args={[15, 48]} />
-        <meshStandardMaterial color={t > 0.4 ? "#363b2e" : "#2f5d3a"} roughness={1} />
+        <meshStandardMaterial color={t > 0.4 ? "#363b2e" : "#2d5a36"} roughness={1} />
       </mesh>
-      <mesh rotation-x={-Math.PI / 2} position={[0, 0.02, -8.4]} receiveShadow>
+      <mesh rotation-x={-Math.PI / 2} position={[0, 0.02, -8.5]} receiveShadow>
         <planeGeometry args={[26, 2.2]} />
         <meshStandardMaterial color="#64748b" roughness={0.95} />
       </mesh>
-      <mesh rotation-x={-Math.PI / 2} position={[5.8, 0.02, -3]} receiveShadow>
+      <mesh rotation-x={-Math.PI / 2} position={[5.9, 0.02, -3]} receiveShadow>
         <planeGeometry args={[2.6, 12]} />
         <meshStandardMaterial color="#4b5563" roughness={0.95} />
       </mesh>
 
-      <NewOrleansHouse t={t} />
+      <DetailedNewOrleansHouse t={t} />
 
-      {/* Scattered storm debris */}
       {t > 0.12 &&
         debris.map((p, i) => (
-          <mesh
-            key={i}
-            position={[p.x, p.y, p.z]}
-            rotation={[0, p.ry, p.rz]}
-            scale={[p.sx * t, p.sy, p.sz * t]}
-            castShadow
-          >
+          <mesh key={i} position={[p.x, p.y, p.z]} rotation={[0, p.ry, p.rz]} scale={[p.sx * t, p.sy, p.sz * t]} castShadow>
             <boxGeometry />
             <meshStandardMaterial color={i % 3 === 0 ? "#5c382e" : "#8a7a64"} roughness={1} />
           </mesh>
         ))}
 
-      {/* Rising storm surge water */}
+      {/* Storm surge water */}
       <mesh rotation-x={-Math.PI / 2} position={[0, floodHeight, 0]}>
         <circleGeometry args={[14.5, 48]} />
         <meshStandardMaterial color="#0f5e6e" transparent opacity={Math.min(0.68, t * 0.78)} roughness={0.18} metalness={0.25} />
       </mesh>
 
-      <StormParticles t={t} />
+      <HurricaneRain t={t} />
       <LidarCloud t={t} />
       <ContactShadows position={[0, 0.01, 0]} opacity={0.5} scale={30} blur={2.4} far={8} />
     </>
@@ -333,7 +377,6 @@ export default function HeroHouseDemo({ value, onChange }: { value: number; onCh
         </Canvas>
       </div>
 
-      {/* Live HUD */}
       <div className="pointer-events-none absolute left-3 top-3 grid gap-1.5 text-sm">
         <Badge label="Roof Integrity" value={`100% → ${s.integrity}%`} hot={critical} />
         <Badge label="ΔZ Loss" value={`${s.dz.toFixed(1)} m`} hot={critical} />
