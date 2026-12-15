@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { Neighborhood, House, roofMesh, debrisField, lidarPoints } from "@/data/neighborhoodPacks";
 import { HouseAnalysis, TIER_COLOR } from "@/lib/mlCostModel";
+import { getHouseTextures } from "@/lib/houseTextures";
 
 export type ViewMode = "mesh" | "heatmap" | "xray";
 
@@ -21,14 +22,112 @@ interface SceneProps {
   topIds: string[];
 }
 
-const WALL: Record<string, string> = {
-  wood: "#dfd5c0",
-  masonry: "#b9ada0",
-  concrete: "#9ca3af",
+const WALL_TINT: Record<string, string> = {
+  wood: "#ffffff",
+  masonry: "#d6ccc2",
+  concrete: "#cbd5e1",
   steel: "#94a3b8",
 };
 
-function StormEffects({ size, t, active }: { size: number; t: number; active: boolean }) {
+// Computes tornado funnel world position at progress t in [0, 1]
+function tornadoPath(size: number, t: number): [number, number] {
+  const x = -size * 0.9 + t * size * 1.8;
+  const z = -size * 0.45 + t * size * 0.9 + Math.sin(t * Math.PI * 2) * (size * 0.15);
+  return [x, z];
+}
+
+function TornadoVortex({ size, t, active }: { size: number; t: number; active: boolean }) {
+  const groupRef = useRef<THREE.Group>(null);
+  const debrisRef = useRef<THREE.Points>(null);
+
+  const ringGeo = useMemo(() => {
+    const count = 420;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const h = Math.random() * 28;
+      const radius = 1.6 + (h / 28) * 7.5 + (Math.random() - 0.5) * 1.4;
+      const angle = Math.random() * Math.PI * 2;
+      pos[i * 3] = Math.cos(angle) * radius;
+      pos[i * 3 + 1] = h;
+      pos[i * 3 + 2] = Math.sin(angle) * radius;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    return g;
+  }, []);
+
+  useFrame((_, delta) => {
+    if (!groupRef.current || !active) return;
+    groupRef.current.rotation.y += delta * 6.5;
+    if (debrisRef.current) debrisRef.current.rotation.y -= delta * 9.0;
+  });
+
+  if (!active || t <= 0.02 || t >= 0.98) return null;
+  const [tx, tz] = tornadoPath(size, t);
+
+  return (
+    <group ref={groupRef} position={[tx, 0, tz]}>
+      {/* Outer translucent funnel cone */}
+      <mesh position={[0, 14, 0]}>
+        <cylinderGeometry args={[8.5, 1.4, 28, 24, 1, true]} />
+        <meshStandardMaterial color="#475569" transparent opacity={0.42} side={THREE.DoubleSide} roughness={1} depthWrite={false} />
+      </mesh>
+      {/* Dense inner core */}
+      <mesh position={[0, 14, 0]}>
+        <cylinderGeometry args={[4.5, 0.7, 28, 18, 1, true]} />
+        <meshStandardMaterial color="#1e293b" transparent opacity={0.65} side={THREE.DoubleSide} depthWrite={false} />
+      </mesh>
+      {/* Swirling dust & debris cloud */}
+      <points ref={debrisRef} geometry={ringGeo}>
+        <pointsMaterial color="#94a3b8" size={0.42} transparent opacity={0.85} depthWrite={false} />
+      </points>
+    </group>
+  );
+}
+
+function WildfireEmbers({ size, t, active }: { size: number; t: number; active: boolean }) {
+  const ref = useRef<THREE.Points>(null);
+  const geo = useMemo(() => {
+    const count = 750;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * size * 2;
+      pos[i * 3 + 1] = Math.random() * 24;
+      pos[i * 3 + 2] = (Math.random() - 0.5) * size * 2;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    return g;
+  }, [size]);
+
+  useFrame((_, delta) => {
+    if (!ref.current || !active || t < 0.08) return;
+    const attr = ref.current.geometry.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < attr.count; i++) {
+      let x = attr.getX(i) + Math.sin(i + attr.getY(i) * 0.4) * delta * 3.5;
+      let y = attr.getY(i) + delta * (5 + t * 8);
+      if (y > 24) y = 0;
+      attr.setXY(i, x, y);
+    }
+    attr.needsUpdate = true;
+  });
+
+  if (!active || t < 0.08) return null;
+  return (
+    <points ref={ref} geometry={geo}>
+      <pointsMaterial
+        color="#fb923c"
+        size={0.34}
+        transparent
+        opacity={Math.min(0.95, t * 1.2)}
+        blending={THREE.AdditiveBlending}
+        depthWrite={false}
+      />
+    </points>
+  );
+}
+
+function HurricaneRain({ size, t, active }: { size: number; t: number; active: boolean }) {
   const ref = useRef<THREE.Points>(null);
   const gust = Math.sin(Math.min(1, Math.max(0, t)) * Math.PI);
 
@@ -48,12 +147,11 @@ function StormEffects({ size, t, active }: { size: number; t: number; active: bo
   useFrame((_, delta) => {
     if (!ref.current || !active || gust < 0.05) return;
     const attr = ref.current.geometry.attributes.position as THREE.BufferAttribute;
-    const bound = size;
     for (let i = 0; i < attr.count; i++) {
       let x = attr.getX(i) + delta * (18 + t * 14);
       let y = attr.getY(i) - delta * (22 + t * 10);
       if (y < 0) y = 26;
-      if (x > bound) x = -bound;
+      if (x > size) x = -size;
       attr.setXY(i, x, y);
     }
     attr.needsUpdate = true;
@@ -70,6 +168,8 @@ function StormEffects({ size, t, active }: { size: number; t: number; active: bo
 function House3D({
   h,
   a,
+  hazard,
+  nbhdSize,
   viewMode,
   t,
   selected,
@@ -78,30 +178,59 @@ function House3D({
 }: {
   h: House;
   a?: HouseAnalysis;
+  hazard: string;
+  nbhdSize: number;
   viewMode: ViewMode;
   t: number;
   selected: boolean;
   isTop: boolean;
   onSelect: () => void;
 }) {
+  const tex = useMemo(() => getHouseTextures(), []);
+  const flameRef = useRef<THREE.Group>(null);
   const d = h.damage;
-  const qt = Math.round(t * 20) / 20;
+
+  // Align local damage progression with the physical disaster path!
+  const localT = useMemo(() => {
+    if (hazard === "tornado") {
+      // House takes damage as the tornado funnel approaches and passes it
+      const [tx, tz] = tornadoPath(nbhdSize, t);
+      const dist = Math.hypot(h.x - tx, h.z - tz);
+      const passProgress = Math.max(0, Math.min(1, (t * 1.35) - dist / (nbhdSize * 2.2)));
+      return Math.max(t * 0.35, passProgress);
+    }
+    return t;
+  }, [hazard, nbhdSize, t, h.x, h.z]);
+
+  const qt = Math.round(localT * 20) / 20;
   const pierH = h.material === "wood" ? 0.65 : 0.25;
   const wallH = h.wallH * (1 - 0.3 * d.wallLoss * qt);
-  const porchDepth = h.d > 6 ? 1.5 : 0;
+  const porchDepth = h.d > 6 ? 1.55 : 0;
   const bodyDepth = Math.max(3, h.d - porchDepth);
 
-  // Structural foundation shift as the disaster bar increases
+  // Tornado lifts & twists roofs violently; hurricane shifts houses laterally off piers
   const severity = Math.min(1, d.wallLoss * 0.7 + d.roofLoss * 0.5);
-  const impactProgress = Math.max(0, (qt - 0.3) / 0.7);
-  const shiftX = severity * impactProgress * 0.45;
-  const tiltZ = severity * impactProgress * -0.05;
+  const impactProgress = Math.max(0, (qt - 0.25) / 0.75);
+  const shiftX = hazard === "wildfire" ? 0 : severity * impactProgress * (hazard === "tornado" ? 0.65 : 0.42);
+  const tiltZ = hazard === "wildfire" ? 0 : severity * impactProgress * (hazard === "tornado" ? -0.09 : -0.045);
+
+  useFrame(({ clock }) => {
+    if (flameRef.current) {
+      flameRef.current.scale.y = 0.85 + Math.sin(clock.elapsedTime * 14 + h.x) * 0.28;
+    }
+  });
 
   const roof = useMemo(() => {
-    const m = roofMesh(h.w + 0.55, h.d + 0.6, h.roofRise, h.roofType, Math.min(1, d.roofLoss * qt * 1.15), 0.5);
+    const m = roofMesh(h.w + 0.6, h.d + 0.65, h.roofRise, h.roofType, Math.min(1, d.roofLoss * qt * 1.15), 0.5);
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
     g.setIndex(new THREE.BufferAttribute(m.indices, 1));
+    const uv = new Float32Array((m.positions.length / 3) * 2);
+    for (let i = 0; i < m.positions.length; i += 3) {
+      uv[(i / 3) * 2] = (m.positions[i] + h.w / 2) * 0.35;
+      uv[(i / 3) * 2 + 1] = (m.positions[i + 2] + h.d / 2) * 0.35;
+    }
+    g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
     g.computeVertexNormals();
     return g;
   }, [h, qt, d.roofLoss]);
@@ -110,14 +239,13 @@ function House3D({
 
   const { wall, roofColor, emissive, opacity } = useMemo(() => {
     const burn = d.burn * qt;
-    let wallC = new THREE.Color(WALL[h.material])
-      .lerp(new THREE.Color("#7c6f5f"), d.wallLoss * qt * 0.55)
-      .lerp(new THREE.Color("#1c1917"), burn);
-    let roofC = new THREE.Color(h.material === "steel" ? "#64748b" : "#5c382e").lerp(
-      new THREE.Color("#1c1917"),
-      burn * 0.9 + d.roofLoss * qt * 0.25
-    );
-    let em = new THREE.Color("#000000");
+    let wallC = new THREE.Color(WALL_TINT[h.material] ?? "#ffffff")
+      .lerp(new THREE.Color("#9c8f80"), d.wallLoss * qt * 0.45)
+      .lerp(new THREE.Color("#181512"), burn * 0.92);
+    let roofC = new THREE.Color("#ffffff")
+      .lerp(new THREE.Color("#78716c"), d.roofLoss * qt * 0.4)
+      .lerp(new THREE.Color("#141210"), burn * 0.95);
+    let em = burn > 0.15 && qt < 0.85 ? new THREE.Color("#ea580c").multiplyScalar(burn * 0.45) : new THREE.Color("#000000");
     let op = 1;
 
     if (viewMode === "heatmap") {
@@ -136,6 +264,7 @@ function House3D({
   const mat = { transparent: opacity < 1, opacity, depthWrite: opacity === 1 };
   const boxH = pierH + h.wallH + h.roofRise + 1.2;
   const frontZ = -h.d / 2;
+  const isBurning = hazard === "wildfire" && d.burn > 0.15 && qt > 0.15 && qt < 0.92 && viewMode === "mesh";
 
   return (
     <>
@@ -154,71 +283,107 @@ function House3D({
           document.body.style.cursor = "auto";
         }}
       >
-        {/* Raised brick foundation piers */}
+        {/* Brick foundation piers */}
         {[-h.w * 0.4, 0, h.w * 0.4].map((px, i) =>
           [-h.d * 0.4, h.d * 0.4].map((pz, j) => (
             <mesh key={`${i}-${j}`} position={[px, pierH / 2, pz]} castShadow receiveShadow>
-              <boxGeometry args={[0.45, pierH, 0.45]} />
-              <meshStandardMaterial color="#7c3f32" roughness={0.95} {...mat} />
+              <boxGeometry args={[0.48, pierH, 0.48]} />
+              <meshStandardMaterial map={tex.brickMap} bumpMap={tex.brickBump} bumpScale={0.05} roughness={0.92} {...mat} />
             </mesh>
           ))
         )}
 
-        {/* House superstructure (shifts/tilts when disaster hits) */}
+        {/* House superstructure */}
         <group position={[shiftX, pierH - severity * impactProgress * 0.12, 0]} rotation={[0, 0, tiltZ]}>
-          {/* Floor deck / porch platform */}
+          {/* Floor deck / porch */}
           <mesh position={[0, 0.09, 0]} castShadow receiveShadow>
-            <boxGeometry args={[h.w + 0.2, 0.18, h.d + 0.2]} />
-            <meshStandardMaterial color="#6b5e50" roughness={0.9} {...mat} />
+            <boxGeometry args={[h.w + 0.22, 0.18, h.d + 0.22]} />
+            <meshStandardMaterial color="#5c4d3c" roughness={0.9} {...mat} />
           </mesh>
 
-          {/* Main house body */}
+          {/* Main house body with brick or clapboard bump textures */}
           <mesh position={[0, wallH / 2 + 0.15, porchDepth / 2]} castShadow receiveShadow>
             <boxGeometry args={[h.w, wallH, bodyDepth]} />
-            <meshStandardMaterial color={wall} emissive={emissive} roughness={0.88} {...mat} />
+            <meshStandardMaterial
+              map={h.material === "masonry" ? tex.brickMap : tex.clapboardMap}
+              bumpMap={h.material === "masonry" ? tex.brickBump : tex.clapboardBump}
+              bumpScale={0.05}
+              color={wall}
+              emissive={emissive}
+              roughness={0.86}
+              {...mat}
+            />
           </mesh>
 
           {/* Front porch columns */}
           {porchDepth > 0 &&
             [-h.w * 0.42, h.w * 0.42].map((cx, idx) => (
               <mesh key={idx} position={[cx, wallH / 2 + 0.12, frontZ + 0.18]} castShadow>
-                <cylinderGeometry args={[0.1, 0.12, wallH, 8]} />
-                <meshStandardMaterial color="#e7e5e4" roughness={0.75} {...mat} />
+                <cylinderGeometry args={[0.1, 0.12, wallH, 10]} />
+                <meshStandardMaterial color="#f5f0e6" roughness={0.75} {...mat} />
               </mesh>
             ))}
 
-          {/* Front door & recessed windows */}
+          {/* Front door & multi-pane windows with shutters */}
           {h.stories > 0 && (
             <>
               <mesh position={[0, 1.15, frontZ + porchDepth - 0.03]}>
-                <boxGeometry args={[0.95, 2.05, 0.08]} />
-                <meshStandardMaterial color="#4a2c1d" {...mat} />
+                <boxGeometry args={[0.98, 2.08, 0.08]} />
+                <meshStandardMaterial color="#4a2518" roughness={0.7} {...mat} />
               </mesh>
               {[-h.w * 0.28, h.w * 0.28].map((wx, idx) => (
-                <mesh key={idx} position={[wx, 1.5, frontZ + porchDepth - 0.03]}>
-                  <boxGeometry args={[1.05, 1.3, 0.08]} />
-                  <meshStandardMaterial
-                    color={qt > 0.45 ? "#1e293b" : "#38bdf8"}
-                    emissive={viewMode === "mesh" && qt <= 0.45 ? "#0284c7" : "#000000"}
-                    emissiveIntensity={0.18}
-                    {...mat}
-                  />
-                </mesh>
+                <group key={idx} position={[wx, 1.5, frontZ + porchDepth - 0.03]}>
+                  <mesh>
+                    <boxGeometry args={[1.08, 1.35, 0.08]} />
+                    <meshStandardMaterial
+                      map={tex.windowMap}
+                      color={qt > 0.45 ? "#334155" : "#ffffff"}
+                      emissive={viewMode === "mesh" && qt <= 0.45 ? "#1d4ed8" : "#000000"}
+                      emissiveIntensity={0.18}
+                      roughness={0.2}
+                      {...mat}
+                    />
+                  </mesh>
+                  {[-0.68, 0.68].map((sx, sIdx) => (
+                    <mesh key={sIdx} position={[sx, 0, -0.01]}>
+                      <boxGeometry args={[0.24, 1.35, 0.05]} />
+                      <meshStandardMaterial color="#1e3a2f" {...mat} />
+                    </mesh>
+                  ))}
+                </group>
               ))}
             </>
           )}
 
-          {/* Overhanging pitched roof */}
-          <mesh geometry={roof} position={[0, wallH + 0.15, 0]} castShadow>
+          {/* Shingled pitched roof */}
+          <mesh geometry={roof} position={[0, wallH + 0.15, 0]} castShadow receiveShadow>
             <meshStandardMaterial
+              map={tex.shingleMap}
+              bumpMap={tex.shingleBump}
+              bumpScale={0.07}
               color={roofColor}
               emissive={emissive}
-              flatShading
               side={THREE.DoubleSide}
               roughness={0.85}
               {...mat}
             />
           </mesh>
+
+          {/* Active wildfire flames on burning structures */}
+          {isBurning && (
+            <group ref={flameRef} position={[0, wallH + 0.4, 0]}>
+              {[
+                [-1.2, 0, -0.8],
+                [0.9, 0.3, 0.5],
+                [0, 0.5, -0.2],
+              ].map(([fx, fy, fz], idx) => (
+                <mesh key={idx} position={[fx, fy, fz]}>
+                  <coneGeometry args={[1.1, 2.6, 7]} />
+                  <meshBasicMaterial color={idx === 1 ? "#facc15" : "#f97316"} transparent opacity={0.85} />
+                </mesh>
+              ))}
+            </group>
+          )}
         </group>
 
         {selected && (
@@ -248,7 +413,7 @@ function House3D({
           >
             <boxGeometry />
             <meshStandardMaterial
-              color={i % 3 === 0 ? "#5c382e" : "#8a7a64"}
+              color={hazard === "wildfire" ? "#292524" : i % 3 === 0 ? "#5c382e" : "#8a7a64"}
               {...(viewMode === "xray" ? { transparent: true, opacity: 0.2 } : {})}
             />
           </mesh>
@@ -318,7 +483,6 @@ function Water({ nbhd, level, t }: { nbhd: Neighborhood; level: number; t: numbe
   useFrame(({ clock }) => {
     if (!ref.current) return;
     const wob = kind === "flood" ? Math.sin(clock.elapsedTime * 1.6) * 0.07 : 0;
-    // Surge peaks slightly during mid-storm drag, then settles to residual flood level
     const surgeWave = kind === "flood" ? Math.sin(t * Math.PI) * 0.35 : 0;
     ref.current.position.y = 0.04 + level * t + surgeWave + wob;
   });
@@ -383,14 +547,29 @@ export default function NeighborhoodScene3D({
 }: SceneProps) {
   const focus = houses.find((h) => h.id === selectedId) ?? null;
   const ash = nbhd.layer.kind === "ash";
+  const isFire = nbhd.hazard === "wildfire";
+  const isTornado = nbhd.hazard === "tornado";
+  const isStorm = !isFire && !isTornado;
+
   const ground = useMemo(
     () =>
-      new THREE.Color(nbhd.hazard === "wildfire" ? "#3b4a2f" : "#2f5d3a").lerp(
-        new THREE.Color(ash ? "#27272a" : "#44403c"),
-        ash ? t * 0.8 : t * 0.35
+      new THREE.Color(isFire ? "#3b4a2f" : "#2f5d3a").lerp(
+        new THREE.Color(ash ? "#1c1917" : "#44403c"),
+        ash ? t * 0.85 : t * 0.35
       ),
-    [nbhd, t, ash]
+    [t, ash, isFire]
   );
+
+  // Sky & fog shift dynamically to match the active disaster!
+  const skyColor =
+    viewMode === "xray"
+      ? "#040812"
+      : isFire && t > 0.15
+      ? new THREE.Color("#0a1020").lerp(new THREE.Color("#2b1208"), Math.min(1, t * 1.1)).getStyle()
+      : isTornado && t > 0.1
+      ? new THREE.Color("#0a1020").lerp(new THREE.Color("#141b24"), Math.sin(t * Math.PI)).getStyle()
+      : "#0a1020";
+
   const sz = nbhd.size * 2.4;
 
   return (
@@ -400,12 +579,15 @@ export default function NeighborhoodScene3D({
       camera={{ position: [nbhd.size * 0.85, nbhd.size * 0.75, nbhd.size * 1.05], fov: 42, far: 600 }}
       onPointerMissed={() => onSelect(null)}
     >
-      <color attach="background" args={[viewMode === "xray" ? "#040812" : "#0a1020"]} />
-      <fog attach="fog" args={["#0a1020", nbhd.size * 1.8, nbhd.size * 4.5]} />
-      <hemisphereLight args={["#bcd4ff", "#1a1f2b", viewMode === "xray" ? 0.35 : 0.75]} />
+      <color attach="background" args={[skyColor]} />
+      <fog attach="fog" args={[skyColor, nbhd.size * 1.8, nbhd.size * 4.5]} />
+      <hemisphereLight
+        args={[isFire && t > 0.2 ? "#fdba74" : "#bcd4ff", "#1a1f2b", viewMode === "xray" ? 0.35 : 0.85]}
+      />
       <directionalLight
         position={[nbhd.size, nbhd.size * 1.2, nbhd.size * 0.6]}
-        intensity={viewMode === "xray" ? 0.6 : 1.5}
+        color={isFire && t > 0.2 ? "#fed7aa" : "#ffffff"}
+        intensity={viewMode === "xray" ? 0.6 : 1.65}
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-left={-nbhd.size}
@@ -414,6 +596,7 @@ export default function NeighborhoodScene3D({
         shadow-camera-bottom={-nbhd.size}
         shadow-camera-far={nbhd.size * 4}
       />
+
       <mesh rotation-x={-Math.PI / 2} receiveShadow>
         <planeGeometry args={[sz, sz]} />
         <meshStandardMaterial color={ground} roughness={1} />
@@ -425,11 +608,13 @@ export default function NeighborhoodScene3D({
         </mesh>
       ))}
       {nbhd.trees.map((tr, i) => {
-        const burnt = nbhd.hazard === "wildfire" && t > 0.5;
-        const down = (nbhd.hazard === "tornado" || nbhd.hazard === "hurricane") && t > 0.65 && i % 4 === 0;
-        const windSway = Math.sin(t * Math.PI) * 0.18 * (i % 2 === 0 ? 1 : -1);
+        const burnt = isFire && t > 0.45;
+        const [tx, tz] = isTornado ? tornadoPath(nbhd.size, t) : [9999, 9999];
+        const nearTornado = isTornado && Math.hypot(tr.x - tx, tr.z - tz) < 14;
+        const down = (isTornado && (nearTornado || (t > 0.6 && i % 3 === 0))) || (isStorm && t > 0.7 && i % 5 === 0);
+        const windSway = !isFire ? Math.sin(t * Math.PI) * 0.22 * (i % 2 === 0 ? 1 : -1) : 0;
         return (
-          <group key={i} position={[tr.x, 0, tr.z]} rotation-z={down ? 1.25 : windSway}>
+          <group key={i} position={[tr.x, 0, tr.z]} rotation-z={down ? 1.28 : windSway}>
             <mesh position={[0, tr.h * 0.25, 0]} castShadow>
               <cylinderGeometry args={[0.18, 0.28, tr.h * 0.5, 6]} />
               <meshStandardMaterial color="#4a3426" />
@@ -446,6 +631,8 @@ export default function NeighborhoodScene3D({
           key={h.id}
           h={h}
           a={analysis.get(h.id)}
+          hazard={nbhd.hazard}
+          nbhdSize={nbhd.size}
           viewMode={viewMode}
           t={t}
           selected={h.id === selectedId}
@@ -453,8 +640,12 @@ export default function NeighborhoodScene3D({
           onSelect={() => onSelect(h.id)}
         />
       ))}
+
       <Water nbhd={nbhd} level={waterLevel} t={t} />
-      <StormEffects size={nbhd.size} t={t} active={viewMode !== "xray"} />
+      <TornadoVortex size={nbhd.size} t={t} active={isTornado && viewMode !== "xray"} />
+      <WildfireEmbers size={nbhd.size} t={t} active={isFire && viewMode !== "xray"} />
+      <HurricaneRain size={nbhd.size} t={t} active={isStorm && viewMode !== "xray"} />
+
       <LidarOverlay houses={houses} t={t} active={viewMode === "xray"} />
       <ScanSweep size={nbhd.size} active={viewMode === "xray"} />
       <OrbitControls makeDefault enableDamping maxPolarAngle={1.5} minDistance={8} maxDistance={nbhd.size * 3} />
